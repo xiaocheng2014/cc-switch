@@ -973,6 +973,7 @@ pub fn run() {
             commands::add_skill_repo,
             commands::remove_skill_repo,
             commands::install_skills_from_zip,
+            commands::set_gitlab_token,
             // Auto launch
             commands::set_auto_launch,
             commands::get_auto_launch_status,

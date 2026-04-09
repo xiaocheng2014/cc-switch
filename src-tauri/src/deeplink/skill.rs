@@ -4,7 +4,7 @@
 
 use super::DeepLinkImportRequest;
 use crate::error::AppError;
-use crate::services::skill::SkillRepo;
+use crate::services::skill::{RepoSource, SkillRepo};
 use crate::store::AppState;
 
 /// Import a skill from deep link request
@@ -36,6 +36,8 @@ pub fn import_skill_from_deeplink(
 
     // Create SkillRepo
     let repo = SkillRepo {
+        source: RepoSource::Github,
+        host: None,
         owner: owner.clone(),
         name: name.clone(),
         branch: request.branch.unwrap_or_else(|| "main".to_string()),

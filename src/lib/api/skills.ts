@@ -48,6 +48,8 @@ export interface DiscoverableSkill {
   repoOwner: string;
   repoName: string;
   repoBranch: string;
+  repoSource: 'github' | 'gitlab';
+  repoHost?: string;
 }
 
 /** 未管理的 Skill（用于导入） */
@@ -80,6 +82,8 @@ export interface Skill {
 
 /** 仓库配置 */
 export interface SkillRepo {
+  source: 'github' | 'gitlab';
+  host?: string;
   owner: string;
   name: string;
   branch: string;
@@ -208,5 +212,12 @@ export const skillsApi = {
     currentApp: AppId,
   ): Promise<InstalledSkill[]> {
     return await invoke("install_skills_from_zip", { filePath, currentApp });
+  },
+
+  // ========== GitLab Token ==========
+
+  /** 设置 GitLab 个人访问令牌（用于访问 private 仓库） */
+  async setGitlabToken(token: string): Promise<boolean> {
+    return await invoke("set_gitlab_token", { token });
   },
 };

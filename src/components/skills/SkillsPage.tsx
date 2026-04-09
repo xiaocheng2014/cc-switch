@@ -81,17 +81,14 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
 
     type DiscoverableSkillItem = DiscoverableSkill & { installed: boolean };
 
-    // 从可发现技能中提取所有仓库选项
+    // 从仓库列表提取所有仓库选项（直接使用 repos 数据，而不是从 discoverableSkills 派生）
     const repoOptions = useMemo(() => {
-      if (!discoverableSkills) return [];
-      const repoSet = new Set<string>();
-      discoverableSkills.forEach((s) => {
-        if (s.repoOwner && s.repoName) {
-          repoSet.add(`${s.repoOwner}/${s.repoName}`);
-        }
-      });
-      return Array.from(repoSet).sort();
-    }, [discoverableSkills]);
+      if (!repos || repos.length === 0) return [];
+      return repos
+        .filter((r) => r.owner && r.name)
+        .map((r) => `${r.owner}/${r.name}`)
+        .sort();
+    }, [repos]);
 
     // 为发现列表补齐 installed 状态，供 SkillCard 使用
     const skills: DiscoverableSkillItem[] = useMemo(() => {

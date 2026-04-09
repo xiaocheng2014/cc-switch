@@ -21,6 +21,31 @@ use crate::error::format_skill_error;
 
 // ========== 数据结构 ==========
 
+/// 仓库来源类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RepoSource {
+    #[default]
+    Github,
+    Gitlab,
+}
+
+impl RepoSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RepoSource::Github => "github",
+            RepoSource::Gitlab => "gitlab",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "gitlab" => RepoSource::Gitlab,
+            _ => RepoSource::Github,
+        }
+    }
+}
+
 /// Skill 同步方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +70,7 @@ pub struct DiscoverableSkill {
     pub description: String,
     /// 目录名称 (安装路径的最后一段)
     pub directory: String,
-    /// GitHub README URL
+    /// README URL
     #[serde(rename = "readmeUrl")]
     pub readme_url: Option<String>,
     /// 仓库所有者
@@ -57,6 +82,12 @@ pub struct DiscoverableSkill {
     /// 分支名称
     #[serde(rename = "repoBranch")]
     pub repo_branch: String,
+    /// 仓库来源类型
+    #[serde(rename = "repoSource")]
+    pub repo_source: RepoSource,
+    /// 自托管 GitLab 主机地址
+    #[serde(rename = "repoHost")]
+    pub repo_host: Option<String>,
 }
 
 /// 技能对象（兼容旧 API，内部使用 DiscoverableSkill）
@@ -89,7 +120,11 @@ pub struct Skill {
 /// 仓库配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillRepo {
-    /// GitHub 用户/组织名
+    /// 仓库来源类型
+    pub source: RepoSource,
+    /// 自托管 GitLab 主机地址（如 "gitlab.example.com"），GitHub 和官方 gitlab.com 填 None
+    pub host: Option<String>,
+    /// 用户/组织名
     pub owner: String,
     /// 仓库名称
     pub name: String,
@@ -124,24 +159,32 @@ impl Default for SkillStore {
             skills: HashMap::new(),
             repos: vec![
                 SkillRepo {
+                    source: RepoSource::Github,
+                    host: None,
                     owner: "anthropics".to_string(),
                     name: "skills".to_string(),
                     branch: "main".to_string(),
                     enabled: true,
                 },
                 SkillRepo {
+                    source: RepoSource::Github,
+                    host: None,
                     owner: "ComposioHQ".to_string(),
                     name: "awesome-claude-skills".to_string(),
                     branch: "master".to_string(),
                     enabled: true,
                 },
                 SkillRepo {
+                    source: RepoSource::Github,
+                    host: None,
                     owner: "cexll".to_string(),
                     name: "myclaude".to_string(),
                     branch: "master".to_string(),
                     enabled: true,
                 },
                 SkillRepo {
+                    source: RepoSource::Github,
+                    host: None,
                     owner: "JimLiu".to_string(),
                     name: "baoyu-skills".to_string(),
                     branch: "main".to_string(),
@@ -360,13 +403,46 @@ impl Default for SkillService {
 }
 
 impl SkillService {
+    const GITLAB_TOKEN_KEY: &'static str = "gitlab_personal_token";
+
     pub fn new() -> Self {
         Self
     }
 
+    /// 从设置中获取 GitLab 个人令牌
+    fn get_gitlab_token(db: &Database) -> Option<String> {
+        db.get_setting(Self::GITLAB_TOKEN_KEY)
+            .ok()
+            .flatten()
+            .filter(|t| !t.is_empty())
+    }
+
     /// 构建 Skill 文档 URL（指向仓库中的 SKILL.md 文件）
-    fn build_skill_doc_url(owner: &str, repo: &str, branch: &str, doc_path: &str) -> String {
-        format!("https://github.com/{owner}/{repo}/blob/{branch}/{doc_path}")
+    fn build_skill_doc_url(
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        doc_path: &str,
+        source: RepoSource,
+        host: Option<&str>,
+    ) -> String {
+        match source {
+            RepoSource::Github => {
+                format!("https://github.com/{owner}/{repo}/blob/{branch}/{doc_path}")
+            }
+            RepoSource::Gitlab => {
+                let gitlab_host = host.unwrap_or("gitlab.com");
+                // 检测 host 是否包含协议前缀
+                let (protocol, clean_host) = if gitlab_host.starts_with("http://") {
+                    ("http", gitlab_host.strip_prefix("http://").unwrap_or(gitlab_host))
+                } else if gitlab_host.starts_with("https://") {
+                    ("https", gitlab_host.strip_prefix("https://").unwrap_or(gitlab_host))
+                } else {
+                    ("https", gitlab_host) // 默认使用 https
+                };
+                format!("{}://{}/{}/{}/-/blob/{branch}/{doc_path}", protocol, clean_host, owner, repo)
+            }
+        }
     }
 
     /// 从旧 readme_url 中提取仓库内文档路径，兼容 `blob`/`tree` 两种格式
@@ -543,6 +619,8 @@ impl SkillService {
         // 如果已存在则跳过下载
         if !dest.exists() {
             let repo = SkillRepo {
+                source: skill.repo_source,
+                host: skill.repo_host.clone(),
                 owner: skill.repo_owner.clone(),
                 name: skill.repo_name.clone(),
                 branch: skill.repo_branch.clone(),
@@ -550,9 +628,10 @@ impl SkillService {
             };
 
             // 下载仓库
+            let gitlab_token = Self::get_gitlab_token(db);
             let (temp_dir, used_branch) = timeout(
                 std::time::Duration::from_secs(60),
-                self.download_repo(&repo),
+                self.download_repo(&repo, gitlab_token.as_deref()),
             )
             .await
             .map_err(|_| {
@@ -629,6 +708,8 @@ impl SkillService {
             &skill.repo_name,
             &repo_branch,
             &doc_path,
+            skill.repo_source,
+            skill.repo_host.as_deref(),
         ));
 
         // 创建 InstalledSkill 记录
@@ -1217,7 +1298,9 @@ impl SkillService {
     pub async fn discover_available(
         &self,
         repos: Vec<SkillRepo>,
+        db: &Database,
     ) -> Result<Vec<DiscoverableSkill>> {
+        let gitlab_token = Self::get_gitlab_token(db);
         let mut skills = Vec::new();
 
         // 仅使用启用的仓库
@@ -1225,7 +1308,7 @@ impl SkillService {
 
         let fetch_tasks = enabled_repos
             .iter()
-            .map(|repo| self.fetch_repo_skills(repo));
+            .map(|repo| self.fetch_repo_skills(repo, gitlab_token.as_deref()));
 
         let results: Vec<Result<Vec<DiscoverableSkill>>> =
             futures::future::join_all(fetch_tasks).await;
@@ -1251,7 +1334,7 @@ impl SkillService {
         db: &Arc<Database>,
     ) -> Result<Vec<Skill>> {
         // 获取可发现的技能
-        let discoverable = self.discover_available(repos).await?;
+        let discoverable = self.discover_available(repos, db).await?;
 
         // 获取已安装的技能
         let installed = db.get_all_installed_skills()?;
@@ -1312,9 +1395,13 @@ impl SkillService {
     }
 
     /// 从仓库获取技能列表
-    async fn fetch_repo_skills(&self, repo: &SkillRepo) -> Result<Vec<DiscoverableSkill>> {
+    async fn fetch_repo_skills(
+        &self,
+        repo: &SkillRepo,
+        token: Option<&str>,
+    ) -> Result<Vec<DiscoverableSkill>> {
         let (temp_dir, resolved_branch) =
-            timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
+            timeout(std::time::Duration::from_secs(60), self.download_repo(repo, token))
                 .await
                 .map_err(|_| {
                     anyhow!(format_skill_error(
@@ -1407,10 +1494,14 @@ impl SkillService {
                 &repo.name,
                 &repo.branch,
                 doc_path,
+                repo.source,
+                repo.host.as_deref(),
             )),
             repo_owner: repo.owner.clone(),
             repo_name: repo.name.clone(),
             repo_branch: repo.branch.clone(),
+            repo_source: repo.source,
+            repo_host: repo.host.clone(),
         })
     }
 
@@ -1531,7 +1622,7 @@ impl SkillService {
     }
 
     /// 下载仓库
-    async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
+    async fn download_repo(&self, repo: &SkillRepo, token: Option<&str>) -> Result<(PathBuf, String)> {
         let temp_dir = tempfile::tempdir()?;
         let temp_path = temp_dir.path().to_path_buf();
         let _ = temp_dir.keep();
@@ -1549,12 +1640,11 @@ impl SkillService {
 
         let mut last_error = None;
         for branch in branches {
-            let url = format!(
-                "https://github.com/{}/{}/archive/refs/heads/{}.zip",
-                repo.owner, repo.name, branch
-            );
+            let url = self.build_archive_url(repo, branch);
+            log::debug!("[SkillService] Attempting to download from: {}", url);
+            log::debug!("[SkillService] Token present: {}", token.is_some());
 
-            match self.download_and_extract(&url, &temp_path).await {
+            match self.download_and_extract(&url, &temp_path, token).await {
                 Ok(_) => {
                     return Ok((temp_path, branch.to_string()));
                 }
@@ -1568,25 +1658,87 @@ impl SkillService {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
+    /// 构建仓库归档下载 URL
+    fn build_archive_url(&self, repo: &SkillRepo, branch: &str) -> String {
+        match repo.source {
+            RepoSource::Github => {
+                format!(
+                    "https://github.com/{}/{}/archive/refs/heads/{}.zip",
+                    repo.owner, repo.name, branch
+                )
+            }
+            RepoSource::Gitlab => {
+                let host = repo.host.as_deref().unwrap_or("gitlab.com");
+                // 检测 host 是否包含协议前缀
+                let (protocol, clean_host) = if host.starts_with("http://") {
+                    ("http", host.strip_prefix("http://").unwrap_or(host))
+                } else if host.starts_with("https://") {
+                    ("https", host.strip_prefix("https://").unwrap_or(host))
+                } else {
+                    ("https", host) // 默认使用 https
+                };
+                format!(
+                    "{}://{}/{}/{}/-/archive/{}/{}-{}.zip",
+                    protocol, clean_host, repo.owner, repo.name, branch, repo.name, branch
+                )
+            }
+        }
+    }
+
     /// 下载并解压 ZIP
-    async fn download_and_extract(&self, url: &str, dest: &Path) -> Result<()> {
+    ///
+    /// # Arguments
+    /// * `url` - 下载 URL
+    /// * `dest` - 目标解压目录
+    /// * `token` - GitLab 个人访问令牌（可选，仅用于 GitLab private 仓库）
+    async fn download_and_extract(
+        &self,
+        url: &str,
+        dest: &Path,
+        token: Option<&str>,
+    ) -> Result<()> {
         let client = crate::proxy::http_client::get();
-        let response = client.get(url).send().await?;
-        if !response.status().is_success() {
-            let status = response.status().as_u16().to_string();
+        let mut request = client.get(url);
+
+        // 如果提供了 GitLab token，添加 Authorization header
+        if let Some(t) = token {
+            if !t.is_empty() {
+                log::debug!("[SkillService] Using GitLab token for download");
+                request = request.header("PRIVATE-TOKEN", t);
+            }
+        }
+
+        let response = request.send().await?;
+        let status = response.status();
+        let content_length = response.content_length();
+
+        log::debug!(
+            "[SkillService] Download response: status={}, content_length={:?}",
+            status.as_u16(),
+            content_length
+        );
+
+        if !status.is_success() {
             return Err(anyhow::anyhow!(format_skill_error(
                 "DOWNLOAD_FAILED",
-                &[("status", &status)],
-                match status.as_str() {
-                    "403" => Some("http403"),
-                    "404" => Some("http404"),
-                    "429" => Some("http429"),
+                &[("status", &status.as_u16().to_string())],
+                match status.as_u16() {
+                    403 => Some("http403"),
+                    404 => Some("http404"),
+                    429 => Some("http429"),
                     _ => Some("checkNetwork"),
                 },
             )));
         }
 
         let bytes = response.bytes().await?;
+
+        // 打印前200个字节用于调试
+        if bytes.len() > 0 {
+            let preview = String::from_utf8_lossy(&bytes[..std::cmp::min(200, bytes.len())]);
+            log::debug!("[SkillService] Response body preview: {}", preview);
+        }
+
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)?;
 
@@ -2123,6 +2275,7 @@ impl SkillService {
 /// 从 lock 文件信息构建 skill 的 ID、仓库字段和 readme URL
 ///
 /// 返回 (id, repo_owner, repo_name, repo_branch, readme_url)
+/// 注意：lock 文件目前仅支持 GitHub
 fn build_repo_info_from_lock(
     lock: &HashMap<String, LockRepoInfo>,
     dir_name: &str,
@@ -2145,6 +2298,8 @@ fn build_repo_info_from_lock(
                 &info.repo,
                 &url_branch,
                 doc_path,
+                RepoSource::Github,
+                None,
             ));
             (
                 format!("{}/{}:{dir_name}", info.owner, info.repo),
@@ -2177,6 +2332,8 @@ fn save_repos_from_lock(
             let key = (info.owner.clone(), info.repo.clone());
             if !existing_repos.contains(&key) && added.insert(key) {
                 let skill_repo = SkillRepo {
+                    source: RepoSource::Github,
+                    host: None,
                     owner: info.owner.clone(),
                     name: info.repo.clone(),
                     // 未知分支时使用 HEAD 语义，后续下载会回退到 main/master。

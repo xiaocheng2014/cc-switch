@@ -102,6 +102,7 @@ impl Database {
         // 6. Skill Repos 表
         conn.execute(
             "CREATE TABLE IF NOT EXISTS skill_repos (
+            source TEXT NOT NULL DEFAULT 'github', host TEXT,
             owner TEXT NOT NULL, name TEXT NOT NULL, branch TEXT NOT NULL DEFAULT 'main',
             enabled BOOLEAN NOT NULL DEFAULT 1, PRIMARY KEY (owner, name)
         )",
@@ -392,6 +393,11 @@ impl Database {
                         log::info!("迁移数据库从 v5 到 v6（使用量聚合表 + Copilot 模板类型统一）");
                         Self::migrate_v5_to_v6(conn)?;
                         Self::set_user_version(conn, 6)?;
+                    }
+                    6 => {
+                        log::info!("迁移数据库从 v6 到 v7（skill_repos 表添加 source 和 host 列支持 GitLab）");
+                        Self::migrate_v6_to_v7(conn)?;
+                        Self::set_user_version(conn, 7)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1042,6 +1048,22 @@ impl Database {
         }
 
         log::info!("v5 -> v6 迁移完成：已添加使用量日聚合表，统一 copilot 模板类型");
+        Ok(())
+    }
+
+    /// v6 -> v7 迁移：skill_repos 表添加 source 和 host 列支持 GitLab
+    fn migrate_v6_to_v7(conn: &Connection) -> Result<(), AppError> {
+        // skill_repos 表添加 source 列（默认 'github'）
+        Self::add_column_if_missing(
+            conn,
+            "skill_repos",
+            "source",
+            "TEXT NOT NULL DEFAULT 'github'",
+        )?;
+        // skill_repos 表添加 host 列（用于自托管 GitLab）
+        Self::add_column_if_missing(conn, "skill_repos", "host", "TEXT")?;
+
+        log::info!("v6 -> v7 迁移完成：已为 skill_repos 表添加 source 和 host 列");
         Ok(())
     }
 

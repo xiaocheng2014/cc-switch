@@ -129,7 +129,7 @@ pub async fn discover_available_skills(
     let repos = app_state.db.get_skill_repos().map_err(|e| e.to_string())?;
     service
         .0
-        .discover_available(repos)
+        .discover_available(repos, &app_state.db)
         .await
         .map_err(|e| e.to_string())
 }
@@ -186,7 +186,7 @@ pub async fn install_skill_for_app(
     let repos = app_state.db.get_skill_repos().map_err(|e| e.to_string())?;
     let skills = service
         .0
-        .discover_available(repos)
+        .discover_available(repos, &app_state.db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -289,4 +289,14 @@ pub fn install_skills_from_zip(
     let path = std::path::Path::new(&file_path);
 
     SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string())
+}
+
+/// 设置 GitLab 个人访问令牌（用于访问 private 仓库）
+#[tauri::command]
+pub fn set_gitlab_token(token: String, app_state: State<'_, AppState>) -> Result<bool, String> {
+    app_state
+        .db
+        .set_setting("gitlab_personal_token", &token)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
